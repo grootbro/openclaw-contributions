@@ -1,0 +1,161 @@
+name: Progress hook and outbound route evidence
+on:
+  push:
+    branches: [proof/relative-media-209571]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [progress, routes]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 12
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Verify source and prepare Gateway validators
+        run: |
+          git log -1 --format='%H %s' HEAD^1
+          git diff --exit-code HEAD^1 -- src ':!src/gateway/server.relative-media.product.test.ts'
+          pnpm gateway:validators:gen
+
+      - name: Observe actual Gateway progress messages and file reads
+        if: matrix.lane == 'progress'
+        run: pnpm test src/gateway/server.relative-media.product.test.ts --maxWorkers=1
+      - name: Compare subagent, same-session, raw send and queue replay
+        if: matrix.lane == 'routes'
+        run: |
+          python3 - <<'PY'
+          """Instrument three existing synthetic tests in the disposable Linux fork checkout."""
+          import json
+          import os
+          from pathlib import Path
+
+          if not (
+              os.getenv("GITHUB_ACTIONS") == "true"
+              and os.getenv("RUNNER_OS") == "Linux"
+              and os.getenv("GITHUB_REPOSITORY", "").lower() == "grootbro/openclaw-contributions"
+          ):
+              raise SystemExit("These probes are only for the Linux fork workflow")
+
+          log = Path(os.environ["RUNNER_TEMP"]) / "media209571-review.log"
+          direct = Path("src/agents/subagents/announce/subagent-announce-completion-delivery.media.test.ts")
+          session = Path("src/agents/tools/sessions-send-tool.a2a.test.ts")
+          queue = Path("src/infra/outbound/delivery-queue-media-directive-durability.test.ts")
+          sources = {p: p.read_text() for p in (direct, session, queue)}
+
+
+          def after(file, anchor, extra):
+              if sources[file].count(anchor) != 1:
+                  raise SystemExit(f"Expected a unique probe location in {file.name}")
+              sources[file] = sources[file].replace(anchor, anchor + extra)
+
+
+          after(direct, '      expect(files).toEqual([cover, detail]);', r'''
+                const variant = "internalEvents" in input ? "event"
+                  : input.agentResult.payloads[0]?.text === text ? "raw" : "cli";
+                await recordProbe("direct.sendMessage." + variant, files, cover, detail, [sent.content]);''')
+
+          after(session, '      expect(sendParams).not.toHaveProperty("sessionKey");', r'''
+                if (reply === "Ready\nMEDIA:art/cover other/detail.png") {
+                  expect(gatewayCalls.filter((call) => call.method === "send")).toHaveLength(1);
+                  const refs = sendParams.mediaUrls as string[];
+                  expect(refs).toEqual(["art/cover", "other/detail.png"]);
+                  // Resolve the captured RPC references against a synthetic recipient fixture.
+                  const root = tempDirs.make("a2a-receipt-");
+                  const cover = Buffer.from("%PDF-1.4\n%cover\n%%EOF");
+                  const { createSolidPngBuffer } = await import("../../../test/helpers/image-fixtures.js");
+                  const detail = createSolidPngBuffer(1, 1, { r: 255, g: 0, b: 0 });
+                  await fs.mkdir(path.join(root, "art"));
+                  await fs.mkdir(path.join(root, "other"));
+                  await fs.writeFile(path.join(root, "art/cover"), cover);
+                  await fs.writeFile(path.join(root, "other/detail.png"), detail);
+                  const files = await Promise.all(refs.map((ref) => fs.readFile(path.join(root, ref))));
+                  await recordProbe("sessions_send.same-session.no-origin.captured-RPC-fixture",
+                    files, cover, detail, [sendParams.message]);
+                }''')
+
+          after(queue, r'''      ["other/detail.png", ""],
+              ]);
+              expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);''', r'''
+              await fs.appendFile(PROBE_LOG, JSON.stringify({
+                route: "raw.required.live.adapter", count: delivered.length,
+                order: delivered.map(([ref]) => ref === "art/cover" ? "cover" : "detail"),
+                caption: "first-only", pending: 0,
+              }) + "\n");
+
+              // Keep the normal send above. Give the second send distinct bytes for replay.
+              const cover = Buffer.from("%PDF-1.4\n%cover\n%%EOF");
+              await fs.writeFile(path.join(sourceDir, "art/cover"), cover);
+              await expect(fs.stat(path.join(sourceDir, "art/cover other/detail.png")))
+                .rejects.toMatchObject({ code: "ENOENT" });
+              installMediaAdapter(async () => {
+                throw new PlatformMessageNotDispatchedError("probe not dispatched", {
+                  cause: new Error("synthetic failure"),
+                });
+              });
+              await expect(send([{ text: "Ready\nMEDIA:art/cover other/detail.png" }]))
+                .rejects.toThrow("probe not dispatched");
+              const pending = await loadPendingDeliveries(tmpDir);
+              expect(pending).toHaveLength(1);
+              const staged = acceptedPreparedOutboundEntries(pending[0]!.preparedBatch).map(e => e.payload);
+              expect(staged).toHaveLength(1);
+              const paths = [...new Set(collectEntrySpoolPaths(staged, tmpDir))];
+              expect(paths).toHaveLength(2);
+              for (const relative of ["art/cover", "other/detail.png"]) {
+                await fs.unlink(path.join(sourceDir, relative));
+              }
+              const files = await Promise.all(paths.map((file) => fs.readFile(file)));
+              await recordProbe("raw.required.staged.after-source-removal", files, cover, bytes, [staged[0]?.text]);
+
+              const recovered: Buffer[] = [];
+              const captions: string[] = [];
+              installMediaAdapter(async ({ mediaUrl, text }) => {
+                expect(mediaUrl === paths[recovered.length]).toBe(true);
+                recovered.push(await fs.readFile(mediaUrl!));
+                captions.push(text);
+                return { channel: "matrix", messageId: "replay-" + recovered.length };
+              });
+              await drainPendingDeliveriesCore({
+                drainKey: "media209571", logLabel: "synthetic replay", cfg: {},
+                log: createRecoveryLog(), stateDir: tmpDir, deliver: deliverOutboundPayloads,
+                selectEntry: (e) => ({ match: e.channel === "matrix", bypassBackoff: true }),
+              });
+              expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
+              await recordProbe("raw.required.replay.adapter.pending-zero", recovered, cover, bytes, captions);''')
+
+          log.write_text("")
+          for file, source in sources.items():
+              helper = r'''
+          async function recordProbe(route: string, files: Buffer[], cover: Buffer, detail: Buffer, captions: unknown[]) {
+            const order = files.map(file => file.equals(cover) ? "cover" : file.equals(detail) ? "detail" : "unexpected");
+            expect(order).toEqual(["cover", "detail"]);
+            const replay = route.startsWith("raw.required.replay");
+            expect(captions).toEqual(replay ? ["Ready", ""] : ["Ready"]);
+            await fs.appendFile(PROBE_LOG, JSON.stringify({
+              route, count: files.length, order, bytes: "identical", caption: replay ? "first-only" : "preserved",
+            }) + "\n");
+          }
+          '''
+              file.write_text((source + helper).replace("PROBE_LOG", json.dumps(str(log))))
+
+          PY
+          pnpm test src/agents/subagents/announce/subagent-announce-completion-delivery.media.test.ts src/agents/tools/sessions-send-tool.a2a.test.ts src/infra/outbound/delivery-queue-media-directive-durability.test.ts --maxWorkers=1
+      - name: Redacted route evidence
+        if: always() && matrix.lane == 'routes'
+        run: |
+          cat "$RUNNER_TEMP/media209571-review.log"
+          test "$(wc -l < "$RUNNER_TEMP/media209571-review.log")" -eq 7
