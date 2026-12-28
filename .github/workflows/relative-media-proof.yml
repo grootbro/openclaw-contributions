@@ -1,0 +1,54 @@
+name: Check transport and reproduce text-only message regression
+on:
+  push:
+    branches: [proof/relative-media-209571]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [transport, before]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 25
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Verify source and prepare Gateway validators
+        run: |
+          git log -1 --format='%H %s' HEAD^1
+          git diff --exit-code HEAD^1 -- src ui packages
+          pnpm gateway:validators:gen
+      - name: Receive both files over HTTP from direct completion and sessions_send
+        if: matrix.lane == 'transport'
+        run: |
+          file=src/gateway/server-methods/send.relative-media.transport.integration.test.ts
+          cp .github/attachment-proof/transport.test.ts "$file"
+          pnpm test "$file" --maxWorkers=1
+          cat "$RUNNER_TEMP/media-transport-209571.jsonl"
+      - name: Check old head fails the new text-only record regressions
+        if: matrix.lane == 'before'
+        run: |
+          u=src/lib/chat/message-normalizer-attachments.test.ts
+          p=src/gateway/control-ui-assistant-media-policy.test.ts
+          cp .github/attachment-proof/ui.test.ts "ui/$u"
+          cp .github/attachment-proof/policy.test.ts "$p"
+          a=0; b=0
+          pnpm --dir ui test "$u" --maxWorkers=1 >"$RUNNER_TEMP/ui.log" 2>&1 || a=$?
+          pnpm test "$p" --maxWorkers=1 >"$RUNNER_TEMP/policy.log" 2>&1 || b=$?
+          tail -58 "$RUNNER_TEMP/ui.log"; tail -46 "$RUNNER_TEMP/policy.log"
+          test "$a" != 0 && test "$b" != 0
+          grep -q "keeps original attachments" "$RUNNER_TEMP/ui.log"
+          grep -q "keeps message-scoped downloads" "$RUNNER_TEMP/policy.log"
