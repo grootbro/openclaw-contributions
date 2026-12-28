@@ -1,0 +1,83 @@
+name: Read aloud compatibility
+on:
+  push:
+    branches: [proof/tts-234954]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [browser, ui, dispatch, static, core, build, regression, docs]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 12
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Verify PR sources and generate validators
+        env:
+          BASE: 6128b85319520fbc116e1b93c947dac0c1a653ae
+        run: |
+          git log -1 --format='%H %s' HEAD^1
+          git diff --exit-code HEAD^1 -- src packages ui docs
+          git diff --check "$BASE" HEAD^1
+          echo "BASE=$BASE" >>"$GITHUB_ENV"
+          pnpm gateway:validators:gen
+      - name: Chromium and real Gateway, short and delayed speech
+        if: matrix.lane == 'browser'
+        run: bash .github/tts-proof/e2e.sh
+      - name: Browser client heartbeat, negotiation and playback
+        if: matrix.lane == 'ui'
+        run: |
+          pnpm --dir ui test src/api/gateway-heartbeat.node.test.ts src/api/gateway-connect.node.test.ts --maxWorkers=1
+          pnpm exec playwright install chromium
+          pnpm --dir ui test src/lib/speech-playback.test.ts src/lib/speech-playback.browser.test.ts --maxWorkers=1
+      - name: Server dispatch and speech handlers
+        if: matrix.lane == 'dispatch'
+        run: pnpm test src/gateway/server/ws-connection/authenticated-request-dispatch.server.test.ts src/gateway/server-methods/tts.test.ts --maxWorkers=1
+      - name: Check imports, lint and formatting
+        if: matrix.lane == 'static'
+        run: |
+          git grep -n 'isLongOperationRequest' -- '*.ts' || true
+          mapfile -t files < <(git diff --name-only "$BASE" HEAD^1 -- '*.ts')
+          mapfile -t all < <(git diff --name-only "$BASE" HEAD^1)
+          status=0; pnpm exec oxlint "${files[@]}" || status=$?
+          pnpm exec oxfmt --check "${all[@]}" || { pnpm exec oxfmt --write "${all[@]}"; git diff -- "${all[@]}"; exit 1; }
+          exit "$status"
+      - name: Check types for UI
+        if: always() && matrix.lane == 'static'
+        run: pnpm tsgo:ui
+      - name: Check core types
+        if: matrix.lane == 'core'
+        run: pnpm tsgo:core
+      - name: Compile CI artifacts
+        if: matrix.lane == 'build'
+        run: pnpm build:ci-artifacts
+      - name: Confirm new test fails without the fix
+        if: matrix.lane == 'regression'
+        run: |
+          mapfile -t files < <(git diff --name-only "$BASE" HEAD^1 -- '*.ts' ':!*.test.ts')
+          git restore --source="$BASE" -- "${files[@]}"
+          code=0
+          pnpm --dir ui test src/api/gateway-heartbeat.node.test.ts --maxWorkers=1 >"$RUNNER_TEMP/red.log" 2>&1 || code=$?
+          tail -95 "$RUNNER_TEMP/red.log"
+          test "$code" != 0
+          grep -q 'waits for slow Read aloud' "$RUNNER_TEMP/red.log"
+          grep -q 'gateway first reply timeout' "$RUNNER_TEMP/red.log"
+      - name: Check documentation
+        if: matrix.lane == 'docs'
+        run: |
+          pnpm docs:budget
+          pnpm docs:check-links
