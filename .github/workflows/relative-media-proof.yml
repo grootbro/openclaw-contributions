@@ -1,0 +1,53 @@
+name: Relative MEDIA gateway proof
+on:
+  push:
+    branches: [proof/relative-media-209571]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [release, regression]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Check out the entire v2026.12.18 release including its toolchain
+        if: matrix.lane == 'release'
+        run: |
+          cp src/gateway/server.relative-media.product.test.ts "$RUNNER_TEMP/test.ts"
+          git fetch --no-tags --depth=1 https://github.com/openclaw/openclaw.git refs/tags/v2026.12.18
+          git checkout --detach 1cb84450d50ab14ed2bc8cdb3833eebf3a4d0da9
+          cp "$RUNNER_TEMP/test.ts" src/gateway/server.relative-media.product.test.ts
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Verify saved Gateway message on v2026.12.18
+        if: matrix.lane == 'release'
+        env:
+          PROOF_MODE: release
+        run: |
+          pnpm gateway:validators:gen
+          pnpm test src/gateway/server.relative-media.product.test.ts --maxWorkers=1
+          cat "$RUNNER_TEMP/legacy.json"
+      - name: Characterize regressions on main
+        if: matrix.lane == 'regression'
+        run: |
+          pnpm gateway:validators:gen
+          red=0
+          pnpm test src/media/parse.test.ts src/gateway/chat-display-projection.media.test.ts src/auto-reply/reply/reply-media-paths.test.ts --maxWorkers=1 > "$RUNNER_TEMP/red.log" 2>&1 || red=$?
+          tail -190 "$RUNNER_TEMP/red.log"
+          test "$red" != 0
+          grep -F 'Sample Folder/Sample Report.pdf' "$RUNNER_TEMP/red.log"
+          grep -F 'First Album/one.png' "$RUNNER_TEMP/red.log"
