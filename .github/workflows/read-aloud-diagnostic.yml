@@ -1,0 +1,40 @@
+name: Short and long Read aloud in Chromium
+on:
+  push:
+    branches: [proof/tts-234954]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [browser]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 12
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Verify PR sources and generate validators
+        env:
+          BASE: 6128b85319520fbc116e1b93c947dac0c1a653ae
+        run: |
+          git log -1 --format='%H %s' HEAD^1
+          git diff --exit-code HEAD^1 -- src packages ui docs
+          git diff --check "$BASE" HEAD^1
+          echo "BASE=$BASE" >>"$GITHUB_ENV"
+          pnpm gateway:validators:gen
+      - name: Chromium and real Gateway, short and delayed speech
+        if: matrix.lane == 'browser'
+        run: bash .github/tts-proof/e2e.sh
