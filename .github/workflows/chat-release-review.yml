@@ -1,0 +1,31 @@
+name: Review chat regressions
+on:
+  push:
+    branches: [proof/chat-release-review-1228]
+permissions:
+  contents: read
+jobs:
+  review:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Check media, fallback, and stream behavior on main
+        run: |
+          pnpm gateway:validators:gen
+          node --import ./scripts/tsx.mjs scripts/chat-release-check.mts main
+      - name: Verify the exact scanner change from PR 232471 on the same tree
+        run: |
+          file=src/shared/text/tool-call-xml.ts
+          test "$(git hash-object $file)" = 64d28b0188c78f63d5b2ad0ca83b99f5d6fc01a3
+          curl --fail --silent --show-error --location https://raw.githubusercontent.com/openclaw/openclaw/039dd3fa555eade28e95a63ced5e129ef6fb48d9/src/shared/text/tool-call-xml.ts -o "$RUNNER_TEMP/scanner.ts"
+          test "$(git hash-object "$RUNNER_TEMP/scanner.ts")" = c259624dc7bd3ef604e74b3b4545fa2f97946326
+          cp "$RUNNER_TEMP/scanner.ts" "$file"
+          git diff --stat
+          node --import ./scripts/tsx.mjs scripts/chat-release-check.mts candidate
