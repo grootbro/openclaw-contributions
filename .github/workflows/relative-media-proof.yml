@@ -1,0 +1,40 @@
+name: Relative MEDIA gateway proof
+on:
+  push:
+    branches: [proof/relative-media-209571]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [base, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Run Gateway baseline
+        env:
+          PROOF_MODE: ${{ matrix.lane }}
+        run: |
+          if [[ "$PROOF_MODE" == release ]]; then
+            git fetch --no-tags --depth=1 https://github.com/openclaw/openclaw.git refs/tags/v2026.12.18
+            cp src/gateway/server.relative-media.product.test.ts "$RUNNER_TEMP/test.ts"
+            git restore --source=1cb84450d50ab14ed2bc8cdb3833eebf3a4d0da9 -- src packages extensions
+            cp "$RUNNER_TEMP/test.ts" src/gateway/server.relative-media.product.test.ts
+          fi
+          pnpm gateway:validators:gen
+          pnpm test src/gateway/server.relative-media.product.test.ts --maxWorkers=1
