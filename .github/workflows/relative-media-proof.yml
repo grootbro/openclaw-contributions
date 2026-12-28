@@ -1,0 +1,67 @@
+name: Doctor migration and attachment downloads
+on:
+  push:
+    branches: [proof/relative-media-209571]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Check out the entire v2026.12.18 release including its toolchain
+        if: matrix.lane == 'release'
+        run: |
+          cp src/gateway/server.relative-media.product.test.ts "$RUNNER_TEMP/test.ts"
+          git fetch --no-tags --depth=1 https://github.com/openclaw/openclaw.git refs/tags/v2026.12.18
+          git checkout --detach 1cb84450d50ab14ed2bc8cdb3833eebf3a4d0da9
+          cp "$RUNNER_TEMP/test.ts" src/gateway/server.relative-media.product.test.ts
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Open the shared isolated fixture home on release
+        env:
+          PROOF_MODE: release
+        run: |
+          git log -1 --format='%H %s'
+          file=src/gateway/gateway-temp-home.test-support.ts
+          sed -i -e 's@const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), params.prefix));@const tempHome = path.join(process.env.RUNNER_TEMP!, "only-media-upgrade-test");@' -e 's/{ mode: 0o700 }/{ recursive: true, mode: 0o700 }/' -e '/export async function removeGatewayTempHome.*Promise<void> {/a\  if (tempHome.endsWith("only-media-upgrade-test")) return;' "$file"
+          git diff -- "$file"
+          pnpm gateway:validators:gen
+          pnpm test src/gateway/server.relative-media.product.test.ts --maxWorkers=1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Verify candidate production source
+        run: |
+          git log -1 --format='%H %s' HEAD^1
+          git diff --exit-code HEAD^1 -- src ':!src/gateway/server.relative-media.product.test.ts'
+      - name: Open the shared isolated fixture home on candidate
+        env:
+          PROOF_MODE: candidate
+        run: |
+          git log -1 --format='%H %s'
+          file=src/gateway/gateway-temp-home.test-support.ts
+          sed -i -e 's@const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), params.prefix));@const tempHome = path.join(process.env.RUNNER_TEMP!, "only-media-upgrade-test");@' -e 's/{ mode: 0o700 }/{ recursive: true, mode: 0o700 }/' -e '/export async function removeGatewayTempHome.*Promise<void> {/a\  if (tempHome.endsWith("only-media-upgrade-test")) return;' "$file"
+          git diff -- "$file"
+          pnpm gateway:validators:gen
+          pnpm test src/gateway/server.relative-media.product.test.ts --maxWorkers=1
