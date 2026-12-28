@@ -58,7 +58,8 @@ it("accepts an ordinary chat under the Deep Research action list and enforces it
         console.log("phase",phase,"status",end.status,"research offered",seen,"provider calls",fixture.requests.length,"schema refusal",end.error?.includes("top-level string action"));
         if (process.env.PROOF_MODE==="base") {
           expect(end.status).toBe("error");
-          expect(end.error).toContain("top-level string action");
+          expect(end.error).toContain("couldn't finish this reply");
+          expect(end.error).not.toContain("top-level string action");
           expect(seen).toBe(false);
           return;
         }

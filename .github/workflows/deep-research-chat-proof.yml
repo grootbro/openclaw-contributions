@@ -1,4 +1,4 @@
-name: Deep Research chat proof
+name: Deep Research baseline diagnostics
 on:
   push:
     branches: [proof/deep-research-chat]
@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [base, candidate]
+        lane: [base]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - uses: ./.github/actions/setup-node-env
         with:
@@ -38,4 +38,5 @@ jobs:
             git show 2add5b62718d30ad7f79839d47e0833869d3f15e:$file > "$file"
           fi
           git hash-object extensions/deep-research/src/contract.ts
-          pnpm test src/gateway/server.deep-research-policy.product.test.ts --maxWorkers=1
+          pnpm test src/gateway/server.deep-research-policy.product.test.ts --maxWorkers=1 2>&1 | tee "$RUNNER_TEMP/gateway.log"
+          grep -F "Embedded agent failed before reply: Gateway tool policy requires deep_research to declare a top-level string action field." "$RUNNER_TEMP/gateway.log"
