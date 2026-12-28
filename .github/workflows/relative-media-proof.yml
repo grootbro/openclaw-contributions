@@ -1,0 +1,70 @@
+name: Relative MEDIA gateway proof
+on:
+  push:
+    branches: [proof/relative-media-209571]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [gateway, static, tests, delivery, history, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Verify source and prepare Gateway validators
+        run: |
+          git log -1 --format='%H %s' HEAD^1
+          git diff --exit-code HEAD^1 -- src ':!src/gateway/server.relative-media.product.test.ts'
+          pnpm gateway:validators:gen
+      - name: Test Gateway delivery and saved history across restart
+        if: matrix.lane == 'gateway'
+        env:
+          PROOF_MODE: candidate
+        run: pnpm test src/gateway/server.relative-media.product.test.ts --maxWorkers=1
+      - name: Parser, delivery, and history
+        if: matrix.lane == 'tests'
+        run: |
+          pnpm test src/media/parse.test.ts src/auto-reply/reply/reply-media-paths.test.ts src/gateway/chat-display-projection.media.test.ts src/auto-reply/reply/reply-delivery.test.ts src/auto-reply/reply.directive.parse.test.ts --maxWorkers=1
+      - name: Adjacent media and sandbox behavior
+        if: matrix.lane == 'delivery'
+        run: |
+          pnpm test src/auto-reply/reply/reply-media-paths.sandbox.test.ts src/auto-reply/reply/reply-media-paths.ssh.test.ts src/gateway/server-methods/chat-assistant-content.media-authority.test.ts src/gateway/server-methods/chat-reply-media.workspace.test.ts src/agents/embedded-agent-runner/run/placement-reply-media.test.ts src/agents/harness/host-capability.reply-media.test.ts src/agents/embedded-agent-runner/run/payloads.test.ts src/infra/outbound/payloads.test.ts src/agents/tools/sessions-send-tool.a2a.test.ts --maxWorkers=1
+      - name: Format and lint
+        if: matrix.lane == 'static'
+        run: |
+          mapfile -t files < <(git diff --name-only 2c02f45278be9921fa69f04e3e793952977fed0e HEAD^1)
+          printf '%s\n' "${files[@]}"
+          git grep -n addReplyPayloadMediaFailures HEAD -- src || true
+          status=0; pnpm exec oxlint "${files[@]}" || status=$?
+          pnpm exec oxfmt --check "${files[@]}" || { pnpm exec oxfmt --write "${files[@]}"; git diff -- "${files[@]}"; exit 1; }
+          exit "$status"
+      - name: Check core types
+        if: always() && matrix.lane == 'static'
+        run: pnpm tsgo:core
+      - name: Check types for all changed files
+        if: always() && matrix.lane == 'static'
+        run: |
+          git diff --name-only 2c02f45278be9921fa69f04e3e793952977fed0e HEAD^1 | jq -Rn '{"extends":"./tsconfig.json","compilerOptions":{"noUnusedLocals":true,"noUnusedParameters":true},"include":["src/**/*.d.ts","ui/src/**/*.d.ts",inputs],"exclude":["node_modules","dist"]}' > tsconfig.proof.json
+          node scripts/run-tsgo.mjs -p tsconfig.proof.json
+      - name: History, previews and commentary
+        if: matrix.lane == 'history'
+        run: |
+          pnpm test src/gateway/chat-display-projection.test.ts src/gateway/session-display-projection.test.ts src/gateway/server-methods/chat-send-commentary-media.test.ts src/gateway/server-methods/chat-transcript-persistence.file-links.test.ts src/gateway/server-methods/chat-reply-media.test.ts --maxWorkers=1
+      - name: Build artifacts
+        if: matrix.lane == 'build'
+        run: pnpm build:ci-artifacts
