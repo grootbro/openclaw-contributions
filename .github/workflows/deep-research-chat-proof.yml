@@ -1,0 +1,69 @@
+name: Deep Research chat proof
+on:
+  push:
+    branches: [proof/deep-research-chat]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [regression, gateway, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Verify candidate and prepare validators
+        run: |
+          git log -1 --format='%H %s' HEAD~1
+          git diff --exit-code HEAD~1 -- extensions/deep-research
+          pnpm gateway:validators:gen
+      - name: Build CI artifacts
+        if: matrix.lane == 'build'
+        run: pnpm build:ci-artifacts
+      - name: Reproduce on main and verify the fix
+        if: matrix.lane != 'build'
+        run: |
+          set -euo pipefail
+          file=extensions/deep-research/index.test.ts
+          if [[ "${{ matrix.lane }}" == gateway ]]; then file=src/gateway/server.deep-research-policy.product.test.ts; fi
+          src=extensions/deep-research/src/contract.ts
+          git show 2add5b62718d30ad7f79839d47e0833869d3f15e:$src > "$src"
+          red=0
+          pnpm test "$file" --maxWorkers=1 > "$RUNNER_TEMP/red.log" 2>&1 || red=$?
+          tail -60 "$RUNNER_TEMP/red.log"
+          git restore --source=HEAD -- "$src"
+          green=0
+          pnpm test "$file" --maxWorkers=1 || green=$?
+          test "$red" != 0
+          grep -Eq 'top-level string action|schema refusal true' "$RUNNER_TEMP/red.log"
+          test "$green" = 0
+      - name: Plugin and policy tests
+        if: always() && matrix.lane == 'regression'
+        run: |
+          pnpm test:extension deep-research
+          pnpm test src/agents/gateway-tool-policy.test.ts --maxWorkers=1
+      - name: Format and lint
+        if: always() && matrix.lane == 'regression'
+        run: |
+          files=(extensions/deep-research/index.test.ts extensions/deep-research/src/contract.ts)
+          pnpm exec oxlint "${files[@]}"
+          pnpm exec oxfmt --check "${files[@]}" || { pnpm exec oxfmt --write "${files[@]}"; git diff -- "${files[@]}"; exit 1; }
+      - name: Check plugin and test types
+        if: always() && matrix.lane == 'regression'
+        run: |
+          echo '{"extends":"./tsconfig.json","compilerOptions":{"noUnusedLocals":true,"noUnusedParameters":true},"include":["src/**/*.d.ts","ui/src/**/*.d.ts","extensions/deep-research/index.test.ts","extensions/deep-research/src/contract.ts"],"exclude":["node_modules","dist"]}' > tsconfig.proof.json
+          node scripts/run-tsgo.mjs -p tsconfig.proof.json
