@@ -555,13 +555,28 @@ export function createReplyMediaSourcePreparer(
   };
 }
 
+function preferSeparateFiles(parts: readonly string[]): boolean {
+  return Boolean(mimeTypeFromFilePath(parts[0]));
+}
+
 export async function prepareReplyPayloadMedia(
   payloads: readonly ReplyPayload[],
   prepare: ReturnType<typeof createReplyMediaSourcePreparer>,
 ): Promise<PreparedReplyMedia> {
-  const sources = new Set(
-    payloads.flatMap((payload) => resolveSendableOutboundReplyParts(payload).mediaUrls),
-  );
+  const sources = new Set<string>();
+  for (const payload of payloads) {
+    const splits = getReplyPayloadMetadata(payload)?.relativeMediaSplits;
+    for (const source of resolveSendableOutboundReplyParts(payload).mediaUrls) {
+      const parts = splits?.get(source);
+      if (parts && preferSeparateFiles(parts)) {
+        for (const part of parts) {
+          sources.add(part);
+        }
+      } else {
+        sources.add(source);
+      }
+    }
+  }
   const prepared = await prepare([...sources]);
   const missing = new Set(
     prepared
@@ -574,7 +589,11 @@ export async function prepareReplyPayloadMedia(
   const alternatives = new Set<string>();
   for (const payload of payloads) {
     for (const [source, parts] of getReplyPayloadMetadata(payload)?.relativeMediaSplits ?? []) {
-      if (missing.has(source)) {
+      if (preferSeparateFiles(parts)) {
+        if (!sources.has(source) && parts.every((part) => missing.has(part))) {
+          alternatives.add(source);
+        }
+      } else if (missing.has(source)) {
         for (const part of parts) {
           if (!sources.has(part)) {
             alternatives.add(part);
@@ -608,6 +627,15 @@ export function applyPreparedReplyMedia(
     const { url, attachment } = entry;
     const outcome = bySource.get(url);
     const parts = splits?.get(url);
+    if (
+      parts && preferSeparateFiles(parts) &&
+      parts.some((part) => {
+        const item = bySource.get(part);
+        return item && (!("failure" in item) || item.failure.code !== "file-not-found");
+      })
+    ) {
+      return parts.map((part) => ({ url: part, attachment, original: url }));
+    }
     if (
       outcome &&
       "failure" in outcome &&

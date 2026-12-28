@@ -145,7 +145,7 @@ function stageReply(payload: ReplyPayload) {
   return createTestReplyMediaNormalizer()(parsed.payload);
 }
 
-it.each(["reports/Quarterly reports/summary.pdf", "reports/v1.2 Draft/summary.pdf"])(
+it.each(["reports/Quarterly reports/summary.pdf", "reports/v1.2 Draft/summary.pdf", "reports/Q4.final Draft/summary.pdf"])(
   "stages the complete workspace path before considering fragments of %s",
   async (source) => {
     const result = await stageReply({ text: `Ready\nMEDIA:${source}` });
@@ -159,6 +159,13 @@ it.each(["reports/Quarterly reports/summary.pdf", "reports/v1.2 Draft/summary.pd
 const ambiguousSource = "art/cover other/detail.png";
 const missingSource = new LocalMediaAccessError("not-found", "missing test fixture");
 const blockedSource = new HostReadMediaTypeError("blocked test fixture");
+
+it("keeps two ordinary relative files separate during workspace preparation", async () => {
+  const result = await stageReply({ text: "Ready\nMEDIA:art/cover.png other/detail.png" });
+  expect(result.text).toBe("Ready");
+  expect(result.mediaUrls).toEqual(["/tmp/outbound-media/cover.png", "/tmp/outbound-media/detail.png"]);
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(2);
+});
 
 it("keeps an explicit source intact when another reply in the batch can split it", async () => {
   const explicit = { mediaUrls: [ambiguousSource] };
