@@ -1,0 +1,83 @@
+name: Read aloud timeout diagnosis
+on:
+  push:
+    branches: [proof/tts-234954]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Confirm unmodified main and inject diagnostic cases
+        run: |
+          set -euo pipefail
+          git log -1 --format='%H %s' HEAD^1
+          git diff --exit-code HEAD^1 -- src packages ui
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('ui/src/api/gateway-heartbeat.node.test.ts')
+          anchor = '  it("delivers an error after a long operation'
+          content = path.read_text()
+          assert content.count(anchor) == 1
+          case = """
+            it.each(["slow","early-receipt","short"])("characterizes #234954 %s", async (scenario) => {
+              const client = createClient();
+              const ws = await connect(client, 30_000, ["long-operation-receipts-v1"]);
+              const pending = client.request("tts.speak", {text:"Read this."}, {timeoutMs:null}).catch(() => null);
+              const id = JSON.parse(ws.sent.at(-1)!).id;
+              if (scenario === "early-receipt") {
+                ws.emitMessage({type:"res", id, ok:true, payload:{status:"accepted"}});
+              }
+              if (scenario === "slow") {
+                for (let seq=1; seq<=14; seq++) {
+                  await vi.advanceTimersByTimeAsync(4_000);
+                  ws.emitMessage({type:"event", event:"tick", seq});
+                }
+                await vi.advanceTimersByTimeAsync(3_999);
+                expect(ws.lastClose).toBeNull();
+                await vi.advanceTimersByTimeAsync(1);
+                console.log("#234954 at 60000ms after healthy ticks", ws.lastClose);
+                expect(ws.lastClose).toEqual({code:4000, reason:"gateway first reply timeout"});
+                expect(await pending).toBeNull();
+              } else {
+                await vi.advanceTimersByTimeAsync(5_000);
+                ws.emitMessage({type:"res", id, ok:true, payload:{audioBase64:"YQ=="}});
+                const result = await pending;
+                console.log("#234954 client got", scenario, result);
+                expect(result).toEqual(scenario==="short" ? {audioBase64:"YQ=="} : {status:"accepted"});
+                expect(ws.lastClose).toBeNull();
+              }
+              client.stop();
+            });
+          """
+          path.write_text(content.replace(anchor,case+anchor))
+          path=Path("src/gateway/server/ws-connection/authenticated-request-dispatch.server.test.ts")
+          content=path.read_text()
+          anchor='    ["talk.session.close", { sessionId: "demo" }, true],'
+          assert content.count(anchor) == 1
+          content=content.replace(anchor,anchor+'\n    ["tts.speak", { text:"Read this." }, false],')
+          anchor="          const expectsReceipt = long && supports;"
+          assert content.count(anchor) == 1
+          path.write_text(content.replace(anchor, anchor+'\n          if (method === "tts.speak") console.log("#234954 requests with capability", supports, "early responses", send.mock.calls.length);'))
+          PY
+          git diff --stat
+          pnpm gateway:validators:gen
+      - name: Check UI first reply and receipt handling on stock client
+        run: pnpm --dir ui test src/api/gateway-heartbeat.node.test.ts --maxWorkers=1
+      - name: Check Gateway receipt behavior
+        if: success() || failure()
+        run: pnpm test src/gateway/server/ws-connection/authenticated-request-dispatch.server.test.ts --maxWorkers=1
