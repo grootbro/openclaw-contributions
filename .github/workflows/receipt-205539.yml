@@ -1,0 +1,64 @@
+name: Verify CLI plugin source receipts on PostgreSQL and SQLite
+on:
+  push:
+    branches: [proof/cli-receipts-205539]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [before]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: proof
+          POSTGRES_USER: proof
+          POSTGRES_PASSWORD: isolated-only
+        ports:
+          - 5432:5432
+        options: --health-cmd="pg_isready -U proof -d proof" --health-interval=5s --health-timeout=4s --health-retries=12
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: proof
+      PGDATABASE: proof
+      PGPASSWORD: isolated-only
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+      LANE: ${{ matrix.lane }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Confirm source revision
+        run: |
+          git log -1 --format='%H %s' HEAD^1
+          git diff --exit-code HEAD^1 -- src ui packages extensions
+          pnpm gateway:validators:gen
+      - name: Build the CLI
+        if: contains(fromJSON('["before","candidate","upgrade"]'), matrix.lane)
+        run: pnpm build:ci-artifacts
+      - name: Install the pinned release in an isolated prefix
+        if: matrix.lane == 'upgrade'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/prev" --no-audit --no-fund openclaw@2026.12.23
+          echo "SEED_CLI=$RUNNER_TEMP/prev/node_modules/openclaw/dist/index.js" >> "$GITHUB_ENV"
+      - name: Port only state, change plugin content and verify the stored receipt
+        if: contains(fromJSON('["before","candidate","upgrade"]'), matrix.lane)
+        run: |
+          export PROOF_MODE=candidate
+          if [[ "$LANE" == before ]]; then export PROOF_MODE=before; fi
+          bash .github/repro-205539/smoke.sh
+
