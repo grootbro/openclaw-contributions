@@ -1,0 +1,95 @@
+name: Preserve historical files and prepare dotted workspace replies
+on:
+  push:
+    branches: [proof/relative-media-209571]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [static, tests, gateway, history, access, ui, types, review, delivery, transport, build, contracts]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 25
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Verify source and prepare Gateway validators
+        run: |
+          git log -1 --format='%H %s' HEAD^1
+          git diff --exit-code HEAD^1 -- src ui packages
+          pnpm gateway:validators:gen
+      - name: Test Gateway delivery and saved history across restart
+        if: matrix.lane == 'gateway'
+        env:
+          PROOF_MODE: candidate
+        run: |
+          cp .github/attachment-proof/gateway.ts src/gateway/server.relative-media.product.test.ts
+          pnpm test src/gateway/server.relative-media.product.test.ts --maxWorkers=1
+      - name: Parser, delivery, and history
+        if: matrix.lane == 'tests'
+        run: |
+          pnpm test src/media/parse.test.ts src/auto-reply/reply/reply-media-paths.test.ts src/gateway/chat-display-projection.media.test.ts src/auto-reply/reply/reply-delivery.test.ts src/auto-reply/reply.directive.parse.test.ts --maxWorkers=1
+      - name: Adjacent media and sandbox behavior
+        if: matrix.lane == 'delivery'
+        run: |
+          pnpm test src/auto-reply/reply/reply-media-paths.sandbox.test.ts src/auto-reply/reply/reply-media-paths.ssh.test.ts src/gateway/server-methods/chat-assistant-content.media-authority.test.ts src/gateway/server-methods/chat-reply-media.workspace.test.ts src/agents/embedded-agent-runner/run/placement-reply-media.test.ts src/agents/harness/host-capability.reply-media.test.ts src/agents/embedded-agent-runner/run/payloads.test.ts src/infra/outbound/payloads.test.ts src/agents/tools/sessions-send-tool.a2a.test.ts --maxWorkers=1
+      - name: Format and lint
+        if: matrix.lane == 'static'
+        run: |
+          mapfile -t files < <(git diff --name-only 2c02f45278be9921fa69f04e3e793952977fed0e HEAD^1)
+          printf '%s\n' "${files[@]}"
+          status=0; pnpm exec oxlint "${files[@]}" || status=$?
+          pnpm exec oxfmt --check "${files[@]}" || { pnpm exec oxfmt --write "${files[@]}"; git diff -- "${files[@]}"; exit 1; }
+          exit "$status"
+      - name: Check core types
+        if: matrix.lane == 'types'
+        run: pnpm tsgo:core
+      - name: Check types for all changed files
+        if: matrix.lane == 'types'
+        run: |
+          git diff --name-only 2c02f45278be9921fa69f04e3e793952977fed0e HEAD^1 -- src | jq -Rn '{"extends":"./tsconfig.json","compilerOptions":{"noUnusedLocals":true,"noUnusedParameters":true},"include":["src/**/*.d.ts","ui/src/**/*.d.ts",inputs],"exclude":["node_modules","dist"]}' > tsconfig.proof.json
+          node scripts/run-tsgo.mjs -p tsconfig.proof.json
+      - name: History, previews and commentary
+        if: matrix.lane == 'history'
+        run: |
+          pnpm test src/gateway/chat-display-projection.test.ts src/gateway/session-display-projection.test.ts src/gateway/server-methods/chat-send-commentary-media.test.ts src/gateway/server-methods/chat-transcript-persistence.file-links.test.ts src/gateway/server-methods/chat-reply-media.test.ts src/gateway/server-methods/chat-send-projection-cancellation.test.ts --maxWorkers=1
+      - name: Build artifacts
+        if: matrix.lane == 'build'
+        run: pnpm build:ci-artifacts
+
+      - name: Test direct subagent delivery, raw queue staging and tool selection
+        if: matrix.lane == 'review'
+        run: |
+          pnpm test src/agents/subagents/announce/subagent-announce-completion-delivery.media.test.ts src/agents/subagents/announce/subagent-announce-completion-delivery.test.ts src/agents/subagents/announce/subagent-announce-direct-completion-media.test.ts src/agents/subagents/announce/subagent-announce-media-completion.test.ts src/infra/outbound/delivery-queue-media-directive-durability.test.ts src/infra/outbound/message.test.ts src/agents/embedded-agent-runner/run/tool-media-payloads.test.ts --maxWorkers=1
+      - name: Test outbound contracts and actions
+        if: matrix.lane == 'contracts'
+        run: pnpm test src/channels/plugins/contracts/outbound-payload.contract.test.ts src/infra/outbound/message-action-execution*.test.ts --maxWorkers=1
+
+      - name: Verify message associations
+        if: matrix.lane == 'access'
+        run: pnpm test src/gateway/control-ui-assistant-media-policy.test.ts --maxWorkers=1
+      - name: Verify old text-only messages in the browser renderer
+        if: matrix.lane == 'ui'
+        run: |
+          pnpm --dir ui test src/lib/chat/message-normalizer-attachments.test.ts --maxWorkers=1
+          pnpm tsgo:ui
+      - name: Receive both files over HTTP from direct completion and sessions_send
+        if: matrix.lane == 'transport'
+        run: |
+          file=src/gateway/server-methods/send.relative-media.transport.integration.test.ts
+          cp .github/attachment-proof/transport.test.ts "$file"
+          pnpm test "$file" --maxWorkers=1
+          cat "$RUNNER_TEMP/media-transport-209571.jsonl"
