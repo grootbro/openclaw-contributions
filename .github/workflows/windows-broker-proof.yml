@@ -1,0 +1,115 @@
+name: Windows Gateway stdin and command regression
+on:
+  push:
+    branches: [proof/windows-stdin-203609]
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [before, after, commands, diagnostics]
+    runs-on: windows-2025
+    timeout-minutes: 42
+    defaults:
+      run:
+        shell: bash
+    env:
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+      OPENCLAW_TEST_SKIP_FULL_EXTENSIONS_SHARD: '1'
+      BASE: 'cd8a4d1cf9392b6a833e52bccdcb0cc40fa484b6'
+    steps:
+      - name: Use long paths and LF on the runner
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Verify candidate, install and prepare validators
+        run: |
+          git log -1 --format='%H %s' HEAD^1
+          git diff --exit-code HEAD^1 -- src ui packages
+          git diff --check "$BASE" HEAD^1
+          git diff --stat "$BASE" HEAD^1
+          npm install -g pnpm@12.15.0
+          node -p 'process.platform+" "+process.version'
+          pnpm -v
+          pnpm install --frozen-lockfile --prefer-offline --config.ignore-scripts=false --config.engine-strict=false --config.enable-pre-post-scripts=true --config.side-effects-cache=true
+          pnpm gateway:validators:gen
+      - name: Restore original spawn behavior for the control
+        if: matrix.lane == 'before'
+        run: |
+          git restore --source="$BASE" -- src/process/spawn-broker/host.ts
+          git diff --exit-code "$BASE" -- src/process/spawn-broker/host.ts
+      - name: Build the Windows runtime
+        if: matrix.lane == 'before' || matrix.lane == 'after'
+        run: pnpm build:runtime
+      - name: External plugin, real agent turn, idle stdin and graceful EOF
+        if: matrix.lane == 'before' || matrix.lane == 'after'
+        run: node .github/windows-broker-proof/gateway.mjs . ${{ matrix.lane }}
+      - name: Windows attachment broker and Gateway stdin lifeline
+        if: matrix.lane == 'commands'
+        run: pnpm test src/process/spawn-broker/host.test.ts src/cli/gateway-cli/host-lifeline.test.ts --maxWorkers=1
+      - name: Inherited and explicit command stdin round trips
+        if: always() && matrix.lane == 'commands'
+        run: node --import tsx .github/windows-broker-proof/commands.mjs
+      - name: Command stdin admission, file input and Windows command launch
+        if: always() && matrix.lane == 'commands'
+        run: pnpm test src/process/exec-input-admission.test.ts src/process/exec-stdin-file.test.ts src/process/exec.windows.test.ts --maxWorkers=1
+      - name: Compare Windows missing-command diagnostics against upstream
+        if: matrix.lane == 'diagnostics'
+        run: |
+          git restore --source="$BASE" -- src/process/spawn-broker/host.ts src/process/spawn-broker/host.test.ts
+          git diff --exit-code "$BASE" -- src
+          proof() {
+            if pnpm test src/process/spawn-utils.test.ts --maxWorkers=1 2>&1 | tee "$1.log"; then
+              echo "PASS" >"$1.result"
+            else
+              node -e 'const s=require("node:util").stripVTControlCharacters(require("node:fs").readFileSync(process.argv[1],"utf8"));const assert=require("node:assert");assert(/Tests +1 failed/.test(s));assert(/FAIL +process +src.process.spawn-utils.test.ts > child-process spawn diagnostics > counts successful native and command launches once, excluding failures/.test(s));assert(s.includes("missing ENOENT") && s.includes("createWindowsCommandNotFoundError") && s.includes("spawn-utils.test.ts:102"))' "$1.log"
+              echo 'FAIL Windows missing executable ENOENT at spawn-utils.test.ts:102' >"$1.result"
+            fi
+          }
+          proof upstream
+          git restore --source=HEAD^1 -- src/process/spawn-broker/host.ts src/process/spawn-broker/host.test.ts
+          git diff --exit-code HEAD^1 -- src
+          proof candidate
+          echo "Upstream $(cat upstream.result)"
+          echo "Candidate $(cat candidate.result)"
+          diff upstream.result candidate.result
+      - name: Require the same broker test to fail on the original Windows host
+        if: always() && matrix.lane == 'commands'
+        run: |
+          git restore --source="$BASE" -- src/process/spawn-broker/host.ts
+          git diff --exit-code "$BASE" -- src/process/spawn-broker/host.ts
+          git diff --exit-code HEAD^1 -- src/process/spawn-broker/host.test.ts
+          if pnpm test src/process/spawn-broker/host.test.ts --maxWorkers=1 2>&1 | tee red.log; then
+            echo 'Expected startup to stall on the original host'; exit 1
+          fi
+          node -e 'const s=require("node:util").stripVTControlCharacters(require("node:fs").readFileSync("red.log","utf8"));require("node:assert")(s.includes("starts the attachment broker while the host is reading an idle stdin pipe") && /expected .+ to be .ready./i.test(s))'
+          echo 'Confirmed no ready signal before EOF with original host'
+          git restore --source=HEAD^1 -- src/process/spawn-broker/host.ts
+      - name: Format and type-aware lint
+        if: matrix.lane == 'static'
+        run: |
+          files=(src/process/spawn-broker/host.ts src/process/spawn-broker/host.test.ts)
+          status=0
+          pnpm exec oxlint --type-aware --tsconfig config/tsconfig/oxlint.core.json --threads=1 "${files[@]}" || status=$?
+          pnpm exec oxfmt --check "${files[@]}" || { pnpm exec oxfmt --write "${files[@]}"; git diff -- "${files[@]}"; exit 1; }
+          exit "$status"
+      - name: Check changed files including the new test
+        if: always() && matrix.lane == 'static'
+        run: |
+          echo '{"extends":"./tsconfig.json","compilerOptions":{"noUnusedLocals":true,"noUnusedParameters":true},"include":["src/**/*.d.ts","ui/src/**/*.d.ts","src/process/spawn-broker/host.ts","src/process/spawn-broker/host.test.ts"],"exclude":["node_modules","dist"]}' > tsconfig.proof.json
+          node scripts/run-tsgo.mjs -p tsconfig.proof.json
+
