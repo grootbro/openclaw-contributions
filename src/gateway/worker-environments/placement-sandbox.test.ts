@@ -1,4 +1,7 @@
 import { expect, it, vi } from "vitest";
+import { resolveExecWorkdir } from "../../agents/bash-tools.exec-workdir.js";
+import { createBashSandboxConfig } from "../../agents/bash-tools.shared.js";
+import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
 import { createDispatchEnvironmentFixtures } from "./placement-dispatch-test-fixtures.js";
 import { createPlacementSandbox } from "./placement-sandbox.js";
 import { activePlacement } from "./placement-suite.test-support.js";
@@ -146,6 +149,41 @@ it("attaches the node sandbox backend and filesystem bridge for native OpenClaw 
   expect(sandbox.tools).toEqual({});
   expect(sandbox.fsBridge).toBeDefined();
   expect(openNodeSandboxProcess).not.toHaveBeenCalled();
+});
+
+it("validates a device folder on its paired node without a Gateway copy", async () => {
+  const placement = {
+    ...remoteExecPlacement(),
+    workspaceBaseManifestRef: DEVICE_FOLDER_MANIFEST_REF,
+  };
+  const context = await createPlacementSandbox({
+    environments: { get: nodeEnvironment, openNodeSandboxProcess: vi.fn() },
+    placement,
+    workspaceDir: remoteWorkspaceDir,
+    nativeTools: true,
+  });
+  const validateWorkdir = vi.fn(async (cwd: string) =>
+    cwd === `${remoteWorkspaceDir}/missing` ? null : cwd,
+  );
+  const sandbox = { ...createBashSandboxConfig(context), validateWorkdir };
+  const resolve = (workdir?: string) => resolveExecWorkdir({ host: "sandbox", sandbox, workdir });
+
+  await expect(resolve()).resolves.toMatchObject({
+    kind: "sandbox",
+    containerCwd: remoteWorkspaceDir,
+  });
+  await expect(resolve("src")).resolves.toMatchObject({
+    kind: "sandbox",
+    containerCwd: `${remoteWorkspaceDir}/src`,
+  });
+  for (const requestedCwd of ["missing", "../other", `${remoteWorkspaceDir}-other`]) {
+    await expect(resolve(requestedCwd)).resolves.toEqual({ kind: "unavailable", requestedCwd });
+  }
+  expect(validateWorkdir.mock.calls).toEqual([
+    [remoteWorkspaceDir],
+    [`${remoteWorkspaceDir}/src`],
+    [`${remoteWorkspaceDir}/missing`],
+  ]);
 });
 
 it("refuses worker-local inference only for the native OpenClaw node sandbox", async () => {

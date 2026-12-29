@@ -96,6 +96,16 @@ it.each<[string, () => string, () => BashSandboxConfig]>([
   ["parent segments", () => "missing/..", () => sandbox()],
   ["outside backend roots", () => "/other/remote/workspace", () => backend()],
   [
+    "missing Gateway mirror of a paired node workspace",
+    () => "/remote/workspace",
+    () =>
+      backend({
+        workspaceDir: path.join(workspaceDir, "missing"),
+        placement: true,
+        placementNodeId: "paired-node-1",
+      }),
+  ],
+  [
     "backend refusal",
     () => "/remote/workspace/missing",
     () => backend({ validateWorkdir: async () => null }),
