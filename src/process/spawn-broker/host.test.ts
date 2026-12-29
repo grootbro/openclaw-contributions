@@ -30,7 +30,11 @@ function capture(stream: EventEmitter | null | undefined) {
   return () => output;
 }
 
-async function runFixture(script: string, options: SpawnOptions, input?: string) {
+async function runFixture(
+  script: string,
+  options: SpawnOptions,
+  input?: string | { endOnOutput: true },
+) {
   const child = spawn(
     process.execPath,
     ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", script],
@@ -38,7 +42,11 @@ async function runFixture(script: string, options: SpawnOptions, input?: string)
   );
   const stdout = capture(child.stdout),
     stderr = capture(child.stderr);
-  child.stdin?.end(input);
+  if (typeof input === "object") {
+    child.stdout?.once("data", () => child.stdin?.end());
+  } else {
+    child.stdin?.end(input);
+  }
   const [code, signal] = await once(child, "close");
   return { code, signal, stdout: stdout(), stderr: stderr() };
 }
@@ -157,6 +165,34 @@ async function runBootstrapFixture(mode: (typeof bootstrapModes)[number]) {
 it.skipIf(process.platform === "win32").each(bootstrapModes)(
   "settles %s bootstrap and native close",
   runBootstrapFixture,
+  20_000,
+);
+
+it.runIf(process.platform === "win32")(
+  "starts the attachment broker while the host is reading an idle stdin pipe",
+  async () => {
+    const worker = new URL("./worker.ts", import.meta.url);
+    const script = `
+      import {once} from 'node:events';
+      import {setImmediate} from 'node:timers/promises';
+      import {createAttachmentBrokerHost} from ${JSON.stringify(new URL("./host.js", import.meta.url).href)};
+      const eof = once(process.stdin, 'end');
+      process.stdin.resume();
+      await setImmediate();
+      const broker = createAttachmentBrokerHost(new URL(${JSON.stringify(worker.href)}));
+      await broker.ready();
+      process.stdout.write('ready');
+      await eof;
+      await broker.close();
+    `;
+    const { code, signal, stdout, stderr } = await runFixture(
+      script,
+      { stdio: ["pipe", "pipe", "pipe"], timeout: 15_000, killSignal: "SIGKILL" },
+      { endOnOutput: true },
+    );
+    expect(stdout, stderr).toBe("ready");
+    expect({ code, signal }, stderr).toEqual({ code: 0, signal: null });
+  },
   20_000,
 );
 
