@@ -1,0 +1,73 @@
+name: Explain missing message actions in session previews
+on:
+  push:
+    branches: [proof/message-preview-235005]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [before, after, tools, inventory, gateway, static, types, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 12
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Verify source and prepare Gateway validators
+        run: |
+          git log -1 --format='%H %s' HEAD^1
+          git diff --exit-code HEAD^1 -- src ui packages
+          pnpm gateway:validators:gen
+      - name: Inspect the tools.effective Gateway response
+        if: matrix.lane == 'before' || matrix.lane == 'after'
+        run: |
+          if [[ "${{ matrix.lane }}" == 'before' ]]; then
+            git restore --source=bac888fcff8a799c54fa3b8c5c40728a36651a49 -- src/agents
+            git diff --exit-code bac888fcff8a799c54fa3b8c5c40728a36651a49 -- src
+            export EXPECTED_LABEL='Not included in the session preview'
+          else
+            export EXPECTED_LABEL='No supported message action was found for this session'
+          fi
+          cp .github/attachment-proof/rpc.ts src/gateway/server.tools-effective.message-preview.test.ts
+          pnpm test src/gateway/server.tools-effective.message-preview.test.ts --maxWorkers=1
+      - name: Check tool access with and without Telegram in the registry
+        if: matrix.lane == 'tools'
+        run: bash .github/attachment-proof/tool-proof.sh
+      - name: Exercise tool discovery and policy precedence
+        if: matrix.lane == 'inventory'
+        run: pnpm test src/agents/tools-effective-inventory*.test.ts src/agents/openclaw-tools.message-availability.test.ts src/agents/tools/message-tool-discovery*.test.ts --maxWorkers=1
+      - name: Check Gateway previews, session scopes and cache
+        if: matrix.lane == 'gateway'
+        run: pnpm test src/gateway/server-methods/tools-effective.test.ts src/gateway/server-methods/tools-effective.session-scopes.test.ts src/gateway/server-methods/tools-effective.cache.test.ts src/gateway/server-methods/tools-catalog.test.ts --maxWorkers=1
+      - name: Format and lint
+        if: matrix.lane == 'static'
+        run: |
+          mapfile -t files < <(git diff --name-only bac888fcff8a799c54fa3b8c5c40728a36651a49 HEAD^1)
+          printf '%s\n' "${files[@]}"
+          status=0; pnpm exec oxlint "${files[@]}" || status=$?
+          pnpm exec oxfmt --check "${files[@]}" || { pnpm exec oxfmt --write "${files[@]}"; git diff -- "${files[@]}"; exit 1; }
+          exit "$status"
+      - name: Check core types
+        if: matrix.lane == 'types'
+        run: pnpm tsgo:core
+      - name: Check types for all changed files
+        if: matrix.lane == 'types'
+        run: |
+          git diff --name-only bac888fcff8a799c54fa3b8c5c40728a36651a49 HEAD^1 -- src | jq -Rn '{"extends":"./tsconfig.json","compilerOptions":{"noUnusedLocals":true,"noUnusedParameters":true},"include":["src/**/*.d.ts","ui/src/**/*.d.ts",inputs],"exclude":["node_modules","dist"]}' > tsconfig.proof.json
+          node scripts/run-tsgo.mjs -p tsconfig.proof.json
+      - name: Build artifacts
+        if: matrix.lane == 'build'
+        run: pnpm build:ci-artifacts
