@@ -1,0 +1,51 @@
+name: Reproduce incomplete PDF and merged worker preview before revision
+on:
+  push:
+    branches: [proof/relative-media-209571]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [worker, gateway]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      PROOF_MODE: before
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 25
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Verify source and prepare Gateway validators
+        run: |
+          git log -1 --format='%H %s' HEAD^1
+          git diff --exit-code HEAD^1 -- src ui packages
+          pnpm gateway:validators:gen
+      - name: Test Gateway delivery and saved history across restart
+        if: matrix.lane == 'gateway'
+        env:
+          PROOF_MODE: before
+        run: |
+          cp .github/attachment-proof/gateway.ts src/gateway/server.relative-media.product.test.ts
+          pnpm test src/gateway/server.relative-media.product.test.ts --maxWorkers=1
+      - name: Build Gateway and native worker from the same checkout
+        if: matrix.lane == 'worker'
+        run: pnpm build:runtime
+      - name: Observe actual assistant frames from a paired worker to the Gateway
+        if: matrix.lane == 'worker'
+        run: |
+          f=test/e2e/qa-lab/runtime/worker-media-209571.e2e.test.ts
+          cp .github/attachment-proof/worker.ts "$f"
+          node scripts/run-vitest.mjs run --config test/vitest/vitest.e2e.config.ts "$f" --maxWorkers=1
+          cat "$RUNNER_TEMP/worker-proof.json"
