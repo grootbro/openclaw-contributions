@@ -408,6 +408,7 @@ function readQuotedMediaReferenceList(rawPayload: string): string[] | null {
 export type RelativeMediaSplit = {
   parts: readonly string[];
   prefix?: string;
+  listCaption?: { source: string; text: string };
 };
 
 type RelativeMediaOptions = {
@@ -415,6 +416,7 @@ type RelativeMediaOptions = {
   relativeMedia?: "prepare" | "preserve-list";
   isMediaFile?: (source: string) => boolean;
   groups?: Map<string, RelativeMediaSplit>;
+  caption?: RelativeMediaSplit["listCaption"];
 };
 
 function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOptions): string[] {
@@ -427,6 +429,7 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
         limit?: number;
         complete?: boolean;
         prefix?: string;
+        listCaption?: RelativeMediaSplit["listCaption"];
       }
     | undefined;
   const finishRelativePath = () => {
@@ -453,7 +456,11 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
     }
     parts.splice(index, limit - index, source);
     if (!known?.has(source)) {
-      options?.groups?.set(source, { parts: fragments, prefix: group.prefix });
+      options?.groups?.set(source, {
+        parts: fragments,
+        prefix: group.prefix,
+        ...(group.listCaption ? { listCaption: group.listCaption } : {}),
+      });
     }
   };
   let previousEnd = 0;
@@ -480,15 +487,17 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
       if (
         !boundary &&
         pending?.complete &&
-        pending.end === previousEnd &&
         local &&
         (options.knownMediaUrls?.has(payload.slice(pending.start, end)) ||
           (options.relativeMedia === "prepare" &&
             options.isMediaFile?.(candidate) &&
-            !options.knownMediaUrls?.has(payload.slice(pending.start, previousEnd))))
+            !options.knownMediaUrls?.has(payload.slice(pending.start, pending.end))))
       ) {
-        if (parts.length > pending.index + 1) {
-          pending.prefix = payload.slice(pending.start, previousEnd);
+        if (pending.end !== previousEnd) {
+          pending.listCaption = options.caption;
+        }
+        if (pending.limit && pending.limit > pending.index + 1) {
+          pending.prefix = payload.slice(pending.start, pending.end);
         }
         pending.end = end;
         pending.limit = parts.length + 1;
@@ -863,7 +872,7 @@ export function resolveRelativeMediaSegments(
 
 export function splitMediaOutput(
   raw: string,
-  options: Omit<RelativeMediaOptions, "groups"> & {
+  options: Omit<RelativeMediaOptions, "groups" | "caption"> & {
     extractAudioDirectives: false | typeof parseInlineDirectives;
     extractMediaDirectives?: MediaDirectiveMode;
     preserveTrailingWhitespace?: boolean;
@@ -897,7 +906,8 @@ export function splitMediaOutput(
   const segments: ParsedMediaOutputSegment[] = [];
   const grouped = new Map<ParsedMediaOutputSegment, RelativeMediaSplit>();
   const directiveGroups = new Map<string, RelativeMediaSplit>();
-  const directiveOptions = { ...options, groups: directiveGroups };
+  const caption = { source: trimmedRaw, text: "" };
+  const directiveOptions = { ...options, groups: directiveGroups, caption };
   const pushMediaSegment = (url: string) => {
     const segment = { type: "media" as const, url };
     const split = directiveGroups.get(url);
@@ -1023,6 +1033,7 @@ export function splitMediaOutput(
     ? audioTagResult.text
     : audioTagResult.text.trimEnd();
   const hasAudioAsVoice = audioTagResult.audioAsVoice;
+  caption.text = cleanedText;
 
   const { resolved, splits } = resolveRelativeMediaSegments(segments, grouped);
   const media = resolved.flatMap((segment) => (segment.type === "media" ? [segment.url] : []));

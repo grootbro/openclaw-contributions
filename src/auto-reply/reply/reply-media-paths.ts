@@ -50,6 +50,7 @@ import {
   type ReplyMediaFailure,
 } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { parseReplyDirectives } from "./reply-directives.js";
 
 const FILE_URL_RE = /^file:/i;
 const WINDOWS_DRIVE_RE = /^[a-zA-Z]:[\\/]/;
@@ -711,7 +712,17 @@ export function applyPreparedReplyMedia(
           [...sourcesByReference].map(([key, sources]) => [key, [...sources]]),
         )
       : undefined;
-  const text = appendReplyMediaFailures(payload.text, mediaFailures);
+  const expanded = mediaEntries.find(
+    ({ url, original }) => url !== original && splits?.get(original)?.listCaption,
+  );
+  const caption = expanded && splits?.get(expanded.original)?.listCaption;
+  const resolvedText =
+    caption && caption.text === (payload.text ?? "")
+      ? parseReplyDirectives(caption.source, {
+          knownMedia: { mediaUrls: mediaEntries.map(({ url }) => url) },
+        }).text
+      : payload.text;
+  const text = appendReplyMediaFailures(resolvedText, mediaFailures);
   const previousMediaFailures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
   const assistantMediaFailures = [...previousMediaFailures, ...mediaFailures];
 
