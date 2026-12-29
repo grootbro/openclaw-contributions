@@ -30,12 +30,12 @@ function capture(stream: EventEmitter | null | undefined) {
   return () => output;
 }
 
+function fixtureArgs(script: string) {
+  return ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", script];
+}
+
 async function runFixture(script: string, options: SpawnOptions, input?: string) {
-  const child = spawn(
-    process.execPath,
-    ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", script],
-    options,
-  );
+  const child = spawn(process.execPath, fixtureArgs(script), options);
   const stdout = capture(child.stdout),
     stderr = capture(child.stderr);
   child.stdin?.end(input);
@@ -157,6 +157,40 @@ async function runBootstrapFixture(mode: (typeof bootstrapModes)[number]) {
 it.skipIf(process.platform === "win32").each(bootstrapModes)(
   "settles %s bootstrap and native close",
   runBootstrapFixture,
+  20_000,
+);
+
+it.runIf(process.platform === "win32")(
+  "starts the attachment broker while the host is reading an idle stdin pipe",
+  async ({ signal }) => {
+    const script = `
+      import {once} from 'node:events';
+      import {setImmediate} from 'node:timers/promises';
+      import {createAttachmentBrokerHost} from ${JSON.stringify(new URL("./host.js", import.meta.url).href)};
+      const eof = once(process.stdin, 'end');
+      process.stdin.resume();
+      await setImmediate();
+      const broker = createAttachmentBrokerHost(new URL(${JSON.stringify(new URL("./worker.ts", import.meta.url).href)}));
+      await broker.ready();
+      process.stdout.write('ready');
+      await eof;
+      await broker.close();
+    `;
+    const child = spawn(process.execPath, fixtureArgs(script), {
+      stdio: ["pipe", "pipe", "pipe"],
+      timeout: 15_000,
+      killSignal: "SIGKILL",
+    });
+    const stderr = capture(child.stderr);
+    const closed = once(child, "close");
+    try {
+      const [first] = await withinTest(Promise.race([once(child.stdout, "data"), closed]), signal);
+      expect(String(first), stderr()).toBe("ready");
+    } finally {
+      child.stdin.end();
+    }
+    expect(await withinTest(closed, signal), stderr()).toEqual([0, null]);
+  },
   20_000,
 );
 
