@@ -1,0 +1,72 @@
+name: Verify exec in existing paired device folders
+on:
+  push:
+    branches: [proof/device-folder-235831]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [regression, node, access, device, remote, policy, static, types, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 12
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Verify source and prepare Gateway validators
+        run: |
+          git log -1 --format='%H %s' HEAD^1
+          git diff --exit-code HEAD^1 -- src ui packages
+          pnpm gateway:validators:gen
+      - name: Check workdir resolution and native placement
+        if: matrix.lane == 'regression'
+        run: |
+          git grep -n -E 'createBashSandboxConfig\(|placementNodeId:' -- 'src/agents/*.ts' ':!*test*' | head -30 || true
+          pnpm test src/agents/bash-tools.exec-workdir.test.ts src/gateway/worker-environments/placement-sandbox.test.ts --maxWorkers=1
+      - name: Exercise the node transport and supervisor
+        if: matrix.lane == 'node'
+        run: pnpm test src/gateway/worker-environments/node-sandbox-backend.integration.test.ts src/node-host/node-worker-sandbox-exec.test.ts --maxWorkers=1
+      - name: Check node command reviews and dispatch
+        if: matrix.lane == 'access'
+        run: pnpm test src/agents/bash-tools.exec-host-node.integration.test.ts src/agents/bash-tools.exec-host-node.test.ts --maxWorkers=1
+      - name: Check device ownership, allowed folders and session lifecycle
+        if: matrix.lane == 'device'
+        run: pnpm test src/gateway/worker-environments/device-folder-lifecycle.test.ts src/gateway/worker-environments/node-worker-tunnel.device-folder.test.ts src/gateway/server-methods/sessions-create-device-folder.test.ts src/node-host/node-worker-device-folder.test.ts src/node-host/node-worker-supervisor.device-folder.test.ts --maxWorkers=1
+      - name: Exercise backend path checks and approval-time state changes
+        if: matrix.lane == 'remote'
+        run: pnpm test src/agents/sandbox/remote-shell-backend.test.ts src/agents/bash-tools.exec-sandbox-custody.test.ts src/agents/bash-tools.exec-host-node-phases.test.ts --maxWorkers=1
+      - name: Check approval policy and participant isolation
+        if: matrix.lane == 'policy'
+        run: pnpm test src/agents/bash-tools.exec.security-floor.test.ts src/gateway/server-methods/exec-approval.participation.test.ts src/agents/agent-tools-agent-config.exec.test.ts --maxWorkers=1
+      - name: Format and lint
+        if: matrix.lane == 'static'
+        run: |
+          mapfile -t files < <(git diff --name-only 0d1137d75c618d12efb5865acd1b4feeafe3f5e7 HEAD^1)
+          printf '%s\n' "${files[@]}"
+          status=0; pnpm exec oxlint "${files[@]}" || status=$?
+          pnpm exec oxfmt --check "${files[@]}" || { pnpm exec oxfmt --write "${files[@]}"; git diff -- "${files[@]}"; exit 1; }
+          exit "$status"
+      - name: Check core types
+        if: matrix.lane == 'types'
+        run: pnpm tsgo:core
+      - name: Check types for all changed files
+        if: matrix.lane == 'types'
+        run: |
+          git diff --name-only 0d1137d75c618d12efb5865acd1b4feeafe3f5e7 HEAD^1 -- src | jq -Rn '{"extends":"./tsconfig.json","compilerOptions":{"noUnusedLocals":true,"noUnusedParameters":true},"include":["src/**/*.d.ts","ui/src/**/*.d.ts",inputs],"exclude":["node_modules","dist"]}' > tsconfig.proof.json
+          node scripts/run-tsgo.mjs -p tsconfig.proof.json
+      - name: Build artifacts
+        if: matrix.lane == 'build'
+        run: pnpm build:ci-artifacts
