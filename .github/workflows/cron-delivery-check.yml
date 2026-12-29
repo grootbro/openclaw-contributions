@@ -1,0 +1,39 @@
+name: Check isolated cron attachment delivery
+on:
+  push:
+    branches: [proof/cron-workspace-235005]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [delivery, tools]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Verify source and prepare Gateway validators
+        run: |
+          git log -1 --format='%H %s' HEAD^1
+          git diff --exit-code HEAD^1 -- src ui packages
+          pnpm gateway:validators:gen
+      - name: Check synthetic isolated cron delivery and text control
+        if: matrix.lane == 'delivery'
+        run: bash .github/attachment-proof/verify-cron.sh
+      - name: Inspect tool visibility with an offline Telegram configuration
+        if: matrix.lane == 'tools'
+        run: bash .github/attachment-proof/tool-proof.sh
