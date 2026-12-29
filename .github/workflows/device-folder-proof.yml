@@ -1,0 +1,38 @@
+name: Check PR files with type-aware lint for 235847
+on:
+  push:
+    branches: [proof/device-folder-235831]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [type-aware]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 12
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Verify source and prepare Gateway validators
+        run: |
+          git log -1 --format='%H %s' HEAD^1
+          git diff --exit-code HEAD^1 -- src ui packages
+          pnpm gateway:validators:gen
+      - name: Type-aware lint of the files changed by the PR
+        run: |
+          mapfile -t files < <(git diff --name-only 0d1137d75c618d12efb5865acd1b4feeafe3f5e7 HEAD^1 -- src)
+          printf '%s\n' "${files[@]}"
+          pnpm exec oxlint --type-aware --tsconfig config/tsconfig/oxlint.core.json --threads=1 "${files[@]}"
