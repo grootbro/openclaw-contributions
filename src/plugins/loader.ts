@@ -1,4 +1,5 @@
-import { loadOpenClawPlugins } from "./loader-runtime-load.js";
+import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
+import { loadOpenClawPlugins, loadOpenClawPluginsAsync } from "./loader-runtime-load.js";
 import type { PluginLoadOptions } from "./loader-types.js";
 export { resolveCompatibleRuntimePluginRegistry } from "./active-runtime-registry.js";
 export {
@@ -19,7 +20,8 @@ export function loadPluginRegistryHandle(options: PluginLoadOptions = {}) {
 }
 
 export async function loadOpenClawPluginCliRegistry(options: PluginLoadOptions = {}) {
-  return loadOpenClawPlugins({
+  const load = getDatabaseEngineInput("state") ? loadOpenClawPluginsAsync : loadOpenClawPlugins;
+  return load({
     ...options,
     mode: "cli-metadata",
     activate: false,
