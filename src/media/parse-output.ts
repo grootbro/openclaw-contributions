@@ -405,19 +405,25 @@ function readQuotedMediaReferenceList(rawPayload: string): string[] | null {
   return tokens.length >= 2 ? tokens : null;
 }
 
+export type RelativeMediaCaption = {
+  source: string;
+  text: string;
+  raw?: true;
+  extractMarkdownImages?: boolean;
+  preserveTrailingWhitespace?: boolean;
+};
+
 export type RelativeMediaSplit = {
   parts: readonly string[];
   prefix?: string;
-  listCaption?: {
-    source: string;
-    text: string;
-    extractMarkdownImages?: boolean;
-    preserveTrailingWhitespace?: boolean;
-  };
+  listCaption?:
+    | RelativeMediaCaption
+    | { text: string; payloads: (string | RelativeMediaCaption)[] };
 };
 
 type RelativeMediaOptions = {
   knownMediaUrls?: ReadonlySet<string>;
+  expandedLists?: ReadonlySet<string>;
   relativeMedia?: "prepare" | "preserve-list";
   isMediaFile?: (source: string) => boolean;
   groups?: Map<string, RelativeMediaSplit>;
@@ -481,6 +487,7 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
         candidate !== match[0] ||
         beginsIndependentMediaSource(candidate) ||
         options.knownMediaUrls?.has(candidate) ||
+        (pending !== undefined && options.expandedLists?.has(payload.slice(pending.start, end))) ||
         hasTraversalOrUnsupportedHomeDirPrefix(candidate);
       const local = looksLikeLocalFilePath(candidate);
       if (
@@ -833,14 +840,19 @@ export function createInlineMediaExtractor(
   };
 }
 
+function hasRelativeMediaCaption(source: string, split: RelativeMediaSplit) {
+  return source.split(/\s+/).length > split.parts.length;
+}
+
 export function resolveRelativeMediaSegments(
   segments: ParsedMediaOutputSegment[],
   grouped: ReadonlyMap<ParsedMediaOutputSegment, RelativeMediaSplit>,
 ) {
   const splits = new Map<string, RelativeMediaSplit>();
   if (!grouped.size) {
-    return { resolved: segments, splits };
+    return { resolved: segments, splits, expandedLists: undefined };
   }
+  const expandedLists = new Set<string>();
   const explicit = new Set<string>();
   for (const segment of segments) {
     if (segment.type === "media" && !grouped.has(segment)) {
@@ -857,13 +869,16 @@ export function resolveRelativeMediaSegments(
       return [segment];
     }
     const { parts, prefix } = split;
+    if (hasRelativeMediaCaption(segment.url, split)) {
+      expandedLists.add(segment.url);
+    }
     if (prefix && !explicit.has(prefix)) {
       splits.set(prefix, { parts: parts.slice(0, -1) });
       return [prefix, ...parts.slice(-1)].map((url) => ({ type: "media", url }));
     }
     return parts.map((url) => ({ type: "media", url }));
   });
-  return { resolved, splits };
+  return { resolved, splits, expandedLists };
 }
 
 export function splitMediaOutput(
@@ -1015,6 +1030,10 @@ export function splitMediaOutput(
     lineOffset += line.length + lineSeparator.length;
   }
 
+  const { resolved, splits, expandedLists } = resolveRelativeMediaSegments(segments, grouped);
+  if (expandedLists?.size && !options.expandedLists) {
+    return splitMediaOutput(raw, { ...options, expandedLists }, inlineExtraction);
+  }
   const visibleText = keptLines.join("").replace(/^(?:[ \t]*(?:\r\n|\r|\n))+/, "");
   const audioTagResult =
     options.extractAudioDirectives === false
@@ -1029,7 +1048,6 @@ export function splitMediaOutput(
     : audioTagResult.text.trimEnd();
   const hasAudioAsVoice = audioTagResult.audioAsVoice;
 
-  const { resolved, splits } = resolveRelativeMediaSegments(segments, grouped);
   const media = resolved.flatMap((segment) => (segment.type === "media" ? [segment.url] : []));
   if (media.length === 0) {
     const parsedText = foundMediaToken || hasAudioAsVoice ? cleanedText : trimmedRaw;
@@ -1044,6 +1062,11 @@ export function splitMediaOutput(
     return result;
   }
 
+  for (const [source, group] of splits) {
+    if (hasRelativeMediaCaption(source, group)) {
+      group.listCaption = { source: raw, text: cleanedText, raw: true };
+    }
+  }
   return {
     text: cleanedText,
     mediaUrls: media,

@@ -1,4 +1,5 @@
 import { trySafeFileURLToPath } from "@openclaw/fs-safe/advanced";
+import type { RelativeMediaCaption } from "../../media/parse-output.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
 import {
   parseInlineDirectives,
@@ -9,6 +10,7 @@ import {
   type ReplyMediaFailure,
   type ReplyPayloadMetadata,
 } from "../reply-payload.js";
+import { sanitizePendingFinalDeliveryText } from "./pending-final-delivery-state.js";
 
 export type ReplyDirectiveParseResult = {
   text: string;
@@ -67,8 +69,8 @@ export function parseReplyDirectives(
   );
 
   text = appendReplyMediaFailures(text, mediaFailures) ?? "";
-  for (const [source, group] of split.relativeMediaSplits ?? []) {
-    if (source.split(/\s+/).length > group.parts.length) {
+  for (const group of split.relativeMediaSplits?.values() ?? []) {
+    if (group.listCaption) {
       group.listCaption = {
         source: raw,
         text,
@@ -88,4 +90,33 @@ export function parseReplyDirectives(
     replyToTag: replyParsed?.hasReplyTag ?? false,
     audioAsVoice: split.audioAsVoice,
   };
+}
+
+export function resolveRelativeMediaCaption(
+  caption: RelativeMediaCaption | { payloads: readonly (string | RelativeMediaCaption)[] },
+  mediaUrls?: readonly string[],
+) {
+  const knownMediaUrls = mediaUrls && new Set(mediaUrls);
+  const resolve = (part: string | RelativeMediaCaption) => {
+    if (typeof part === "string") {
+      return part;
+    }
+    if (!knownMediaUrls) {
+      return part.text;
+    }
+    if (part.raw) {
+      return splitMediaFromOutput(part.source, { relativeMedia: "prepare", knownMediaUrls }).text;
+    }
+    return parseReplyDirectives(part.source, {
+      extractMarkdownImages: part.extractMarkdownImages,
+      preserveTrailingWhitespace: part.preserveTrailingWhitespace,
+      knownMedia: { mediaUrls },
+    }).text;
+  };
+  return "payloads" in caption
+    ? caption.payloads
+        .map((part) => sanitizePendingFinalDeliveryText(resolve(part)))
+        .filter(Boolean)
+        .join("\n\n")
+    : resolve(caption);
 }
