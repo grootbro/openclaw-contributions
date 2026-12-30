@@ -1,0 +1,108 @@
+name: Verify CLI plugin source receipts on PostgreSQL and SQLite
+on:
+  push:
+    branches: [proof/cli-receipts-205539]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'grootbro/openclaw-contributions'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [postgres, worker]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: proof
+          POSTGRES_USER: proof
+          POSTGRES_PASSWORD: isolated-only
+        ports:
+          - 5432:5432
+        options: --health-cmd="pg_isready -U proof -d proof" --health-interval=5s --health-timeout=4s --health-retries=12
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: proof
+      PGDATABASE: proof
+      PGPASSWORD: isolated-only
+      NODE_OPTIONS: --max-old-space-size=7000
+      GOMEMLIMIT: 6GiB
+      GOMAXPROCS: '3'
+      OPENCLAW_VITEST_RUNTIME: node
+      LANE: ${{ matrix.lane }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: 'false'
+      - name: Confirm source revision
+        run: |
+          git log -1 --format='%H %s' HEAD^1
+          git diff --exit-code HEAD^1 -- src ui packages extensions
+          pnpm gateway:validators:gen
+      - name: Build the CLI
+        if: contains(fromJSON('["before","candidate","upgrade"]'), matrix.lane)
+        run: |
+          if [[ "$LANE" == candidate ]]; then pnpm build; else pnpm build:ci-artifacts; fi
+      - name: Install the pinned release in an isolated prefix
+        if: matrix.lane == 'upgrade'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/prev" --no-audit --no-fund openclaw@2026.12.23
+          echo "SEED_CLI=$RUNNER_TEMP/prev/node_modules/openclaw/dist/index.js" >> "$GITHUB_ENV"
+      - name: Port only state, change plugin content and verify the stored receipt
+        if: contains(fromJSON('["before","candidate","upgrade"]'), matrix.lane)
+        run: |
+          export PROOF_MODE=candidate
+          if [[ "$LANE" == before ]]; then export PROOF_MODE=before; fi
+          bash .github/repro-205539/smoke.sh
+      - name: PostgreSQL CLI ownership, receipts and migration checks
+        if: matrix.lane == 'postgres'
+        run: |
+          psql -Xq -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm; CREATE EXTENSION IF NOT EXISTS unaccent;'
+          node scripts/test-database-conformance.mjs --engine postgres --connection "postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/$PGDATABASE" -- src/plugins/cli-source-admission.postgres.test.ts src/plugins/plugin-state-migration-readiness.postgres.test.ts src/cli/database-ownership.postgres.test.ts --maxWorkers=1
+      - name: SQLite with unresolved workboard credentials and detached worker selection
+        if: matrix.lane == 'sqlite'
+        run: pnpm test src/plugins/cli-source-admission.postgres.test.ts src/state/worker-policy-regression-owner.test.ts --maxWorkers=1
+      - name: Worker selection
+        if: matrix.lane == 'worker'
+        run: pnpm test src/state/worker-policy-regression-owner.test.ts --maxWorkers=1
+      - name: Type checks for edited files
+        if: matrix.lane == 'types'
+        run: |
+          git diff --name-only 422ec2fae8ef1678b3c5c5ffc324c4e79b62bec6 HEAD^1 -- src | jq -Rn '{"extends":"./tsconfig.json","compilerOptions":{"noUnusedLocals":true,"noUnusedParameters":true},"include":["src/**/*.d.ts","ui/src/**/*.d.ts",inputs],"exclude":["node_modules","dist"]}' > tsconfig.proof.json
+          node scripts/run-tsgo.mjs -p tsconfig.proof.json
+      - name: Check formatting and lint
+        if: matrix.lane == 'static'
+        run: |
+          git diff --check 422ec2fae8ef1678b3c5c5ffc324c4e79b62bec6 HEAD^1
+          mapfile -t files < <(git diff --name-only 422ec2fae8ef1678b3c5c5ffc324c4e79b62bec6 HEAD^1 -- src)
+          status=0
+          pnpm exec oxlint "${files[@]}" || status=$?
+          pnpm exec oxfmt --check "${files[@]}" || { pnpm exec oxfmt --write "${files[@]}"; git diff -- "${files[@]}"; exit 1; }
+          pnpm lint:plugins:no-extension-imports
+          exit "$status"
+      - name: Type-aware lint
+        if: matrix.lane == 'typed'
+        run: |
+          mapfile -t files < <(git diff --name-only 422ec2fae8ef1678b3c5c5ffc324c4e79b62bec6 HEAD^1 -- src)
+          pnpm exec oxlint --type-aware --tsconfig config/tsconfig/oxlint.core.json --threads=1 "${files[@]}"
+
+      - name: Related plugin suites
+        if: matrix.lane == 'siblings'
+        run: pnpm test src/plugins/cli-metadata-lifetime.test.ts src/plugins/cli-config-lifetime.test.ts src/plugins/cli.recovery.test.ts src/plugins/cli.test.ts src/plugins/plugin-state-migration-readiness.test.ts src/plugins/plugin-native-admission-publication.test.ts src/plugins/plugin-native-admission-persisted.test.ts src/plugins/runtime/runtime-registry-loader.test.ts --maxWorkers=1
+      - name: CLI boundaries and early config reads
+        if: matrix.lane == 'boundary'
+        run: pnpm test src/cli/database-engine-selection.test.ts src/cli/plugin-registry-loader.test.ts src/cli/database-ownership.process.test.ts src/plugins/bundled-discovery-state.admission.test.ts src/config/io.context.plugin-metadata.test.ts src/config/io.plugin-metadata.fleet.test.ts --maxWorkers=1
+      - name: Cache reuse and state owners
+        if: matrix.lane == 'cache'
+        run: pnpm test src/plugins/plugin-metadata-snapshot.test.ts src/plugins/plugin-metadata-snapshot-required.test.ts src/plugins/installed-plugin-index-store-write.receipt.test.ts src/state/openclaw-state-worker-lease.test.ts src/state/openclaw-state-worker-registry.test.ts --maxWorkers=1
+      - name: Check for unused modules
+        if: matrix.lane == 'unused'
+        run: pnpm deadcode:unused-files
