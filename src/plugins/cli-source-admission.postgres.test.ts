@@ -184,13 +184,20 @@ module.exports = { id: "legacy-cli", register(api) {
             .mockRejectedValue(new Error("postgresql://private:secret@invalid"));
           const help = { cfg, env, primaryCommand: "skills" };
           const disabled = { ...help, cfg: { ...cfg, plugins: { enabled: false } } };
-          expect(await resolvePluginCliRootOwnerIds(disabled)).toEqual([]);
-          expect(await loadPluginCliDescriptors(disabled)).toEqual([]);
-          const entries = await loadPluginCliRegistrationEntriesWithDefaults(disabled, "metadata");
-          expect(entries).toEqual([]);
+          for (const request of [disabled, help]) {
+            expect(await resolvePluginCliRootOwnerIds(request)).toEqual([]);
+            expect(await loadPluginCliDescriptors(request)).toEqual([]);
+            const entries = await loadPluginCliRegistrationEntriesWithDefaults(request, "metadata");
+            expect(entries).toEqual([]);
+          }
           expect(prepare).not.toHaveBeenCalled();
-          expect(await loadPluginCliRegistrationEntriesWithDefaults(help, "metadata")).toEqual([]);
-          expect(prepare).toHaveBeenCalled();
+          const legacyHelp = { ...help, cfg: legacyParams.cfg };
+          const managed = { ...help, cfg: { ...cfg, plugins: { allow: ["managed-legacy"] } } };
+          for (const request of [legacyHelp, managed, { ...help, primaryCommand: "memory" }]) {
+            const entries = await loadPluginCliRegistrationEntriesWithDefaults(request, "metadata");
+            expect(entries).toEqual([]);
+          }
+          expect(prepare).toHaveBeenCalledTimes(3);
           const unavailable =
             "Cannot read PostgreSQL plugin state. Check database.postgres.connection and server availability, then retry.";
           await expect(
@@ -198,21 +205,29 @@ module.exports = { id: "legacy-cli", register(api) {
           ).rejects.toMatchObject({ humanOutput: unavailable, machineOutput: unavailable });
           const recovery =
             "Use a compatible OpenClaw binary or restore the matching PostgreSQL schema and anchor; do not edit schema metadata.";
-          prepare.mockRejectedValueOnce(
-            new Error("postgresql://private:secret@invalid", {
-              cause: new Error(
-                `Read-only PostgreSQL admission requires a matching schema seal. ${recovery}`,
-              ),
-            }),
-          );
-          const admission = `Cannot read PostgreSQL plugin state. ${recovery}`;
-          await expect(
-            loadPluginCliRegistrationEntriesWithDefaults({ cfg, env, primaryCommand: "memory" }),
-          ).rejects.toMatchObject({
-            message: admission,
-            humanOutput: admission,
-            machineOutput: admission,
-          });
+          const invalidAnchor =
+            "Invalid engine anchor: expected exactly one identity. Restore a matching backup.";
+          const mismatch = "Restore the matching anchor and PostgreSQL backup.";
+          for (const [reason, guidance] of [
+            [`Read-only PostgreSQL admission requires a matching schema seal. ${recovery}`, recovery],
+            [invalidAnchor, invalidAnchor],
+            [
+              `PostgreSQL database identity mismatch: expected local, found private. ${mismatch}`,
+              mismatch,
+            ],
+          ] as const) {
+            prepare.mockRejectedValueOnce(
+              new Error("postgresql://private:secret@invalid", { cause: new Error(reason) }),
+            );
+            const admission = `Cannot read PostgreSQL plugin state. ${guidance}`;
+            await expect(
+              loadPluginCliRegistrationEntriesWithDefaults({ cfg, env, primaryCommand: "memory" }),
+            ).rejects.toMatchObject({
+              message: admission,
+              humanOutput: admission,
+              machineOutput: admission,
+            });
+          }
           expect(fs.existsSync(evaluated)).toBe(false);
         }
         await load(false);
