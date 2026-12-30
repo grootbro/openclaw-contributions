@@ -405,15 +405,18 @@ function readQuotedMediaReferenceList(rawPayload: string): string[] | null {
   return tokens.length >= 2 ? tokens : null;
 }
 
+export type RelativeMediaCaption = {
+  source: string;
+  text: string;
+  raw?: true;
+  extractMarkdownImages?: boolean;
+  preserveTrailingWhitespace?: boolean;
+};
+
 export type RelativeMediaSplit = {
   parts: readonly string[];
   prefix?: string;
-  listCaption?: {
-    source: string;
-    text: string;
-    extractMarkdownImages?: boolean;
-    preserveTrailingWhitespace?: boolean;
-  };
+  listCaption?: RelativeMediaCaption | { text: string; payloads: (string | RelativeMediaCaption)[] };
 };
 
 type RelativeMediaOptions = {
@@ -1044,6 +1047,11 @@ export function splitMediaOutput(
     return result;
   }
 
+  for (const [source, group] of splits) {
+    if (source.split(/\s+/).length > group.parts.length) {
+      group.listCaption = { source: raw, text: cleanedText, raw: true };
+    }
+  }
   return {
     text: cleanedText,
     mediaUrls: media,

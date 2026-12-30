@@ -1,4 +1,5 @@
 import { trySafeFileURLToPath } from "@openclaw/fs-safe/advanced";
+import type { RelativeMediaCaption, RelativeMediaSplit } from "../../media/parse-output.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
 import {
   parseInlineDirectives,
@@ -9,6 +10,7 @@ import {
   type ReplyMediaFailure,
   type ReplyPayloadMetadata,
 } from "../reply-payload.js";
+import { sanitizePendingFinalDeliveryText } from "./pending-final-delivery-state.js";
 
 export type ReplyDirectiveParseResult = {
   text: string;
@@ -67,8 +69,8 @@ export function parseReplyDirectives(
   );
 
   text = appendReplyMediaFailures(text, mediaFailures) ?? "";
-  for (const [source, group] of split.relativeMediaSplits ?? []) {
-    if (source.split(/\s+/).length > group.parts.length) {
+  for (const group of split.relativeMediaSplits?.values() ?? []) {
+    if (group.listCaption) {
       group.listCaption = {
         source: raw,
         text,
@@ -88,4 +90,25 @@ export function parseReplyDirectives(
     replyToTag: replyParsed?.hasReplyTag ?? false,
     audioAsVoice: split.audioAsVoice,
   };
+}
+
+export function resolveRelativeMediaCaption(
+  caption: NonNullable<RelativeMediaSplit["listCaption"]>,
+  mediaUrls: readonly string[],
+) {
+  const knownMediaUrls = new Set(mediaUrls);
+  const resolve = (part: RelativeMediaCaption) =>
+    part.raw
+      ? splitMediaFromOutput(part.source, { relativeMedia: "prepare", knownMediaUrls }).text
+      : parseReplyDirectives(part.source, {
+          extractMarkdownImages: part.extractMarkdownImages,
+          preserveTrailingWhitespace: part.preserveTrailingWhitespace,
+          knownMedia: { mediaUrls },
+        }).text;
+  return "payloads" in caption
+    ? caption.payloads
+        .map((part) => sanitizePendingFinalDeliveryText(typeof part === "string" ? part : resolve(part)))
+        .filter(Boolean)
+        .join("\n\n")
+    : resolve(caption);
 }

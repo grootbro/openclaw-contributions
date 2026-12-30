@@ -425,7 +425,7 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
       return params.payloads;
     }
     const assertCurrent = captureChannelReadAuthority();
-    const { applyPreparedReplyMedia, createReplyMediaSourcePreparer } =
+    const { applyPreparedReplyMedia, createReplyMediaSourcePreparer, prepareReplyPayloadMedia } =
       await import("../../auto-reply/reply/reply-media-paths.js");
     assertCurrent?.();
     const workspaceOnly = resolveWebchatReplyWorkspaceOnly(params);
@@ -459,9 +459,11 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
               attachment?.trustedLocalMedia || created?.includes(url) ? [] : [url],
             )
           : [];
+      const prepare = (mediaUrls: string[], reader: typeof prepareCreated) =>
+        prepareReplyPayloadMedia([copyReplyPayloadMetadata(payload, { mediaUrls })], reader);
       return applyPreparedReplyMedia(payload, [
-        ...(await prepareCreated(urls.filter((url) => !named.includes(url)))),
-        ...((await prepareNamed?.(named)) ?? []),
+        ...(await prepare(urls.filter((url) => !named.includes(url)), prepareCreated)),
+        ...(prepareNamed ? await prepare(named, prepareNamed) : []),
       ]);
     };
     const normalized: ReplyPayload[] = [];
